@@ -1,0 +1,239 @@
+openapi: 3.0.3
+info:
+  title: Eventure API
+  description: >
+    HTTP API сервиса Eventure: регистрация, авторизация (JWT с access/refresh
+    токенами), logout через blacklist и RBAC. Служебные проверки готовности/живости.
+  version: 2.0.0
+
+servers:
+  - url: http://localhost:8080
+    description: Локальная разработка (docker-compose)
+
+tags:
+  - name: auth
+    description: Регистрация и авторизация пользователей
+  - name: users
+    description: Защищённые пользовательские эндпоинты
+  - name: health
+    description: Служебные проверки состояния сервиса
+
+paths:
+  /auth/register:
+    post:
+      tags: [auth]
+      summary: Регистрация пользователя
+      description: >
+        Создаёт нового пользователя (роль по умолчанию `user`).
+        Пароль должен содержать минимум 8 символов и включать заглавную,
+        строчную буквы, цифру и спецсимвол.
+      operationId: registerUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '201':
+          description: Пользователь создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserIDResponse'
+        '400':
+          description: Некорректный телефон или пароль
+        '409':
+          description: Телефон уже зарегистрирован
+        '500':
+          description: Внутренняя ошибка сервера
+
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: Авторизация, выдача пары токенов
+      operationId: loginUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '200':
+          description: Успешная авторизация
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '400':
+          description: Некорректное тело запроса
+        '401':
+          description: Неверные учётные данные
+        '500':
+          description: Внутренняя ошибка сервера
+
+  /auth/refresh:
+    post:
+      tags: [auth]
+      summary: Обновление пары токенов (с ротацией refresh)
+      description: >
+        Принимает действующий refresh-токен и выдаёт новую пару.
+        Использованный refresh-токен отзывается (rotation).
+      operationId: refreshTokens
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token:
+                  type: string
+      responses:
+        '200':
+          description: Новая пара токенов
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '400':
+          description: Пустое/некорректное тело
+        '401':
+          description: Refresh-токен недействителен, отозван или истёк
+        '500':
+          description: Внутренняя ошибка сервера
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: Выход из системы
+      description: >
+        Заносит текущий access-токен (по jti) в blacklist до его истечения
+        и отзывает все refresh-токены пользователя.
+      operationId: logout
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Сессия завершена
+        '401':
+          description: Отсутствует/невалидный/отозванный access-токен
+        '500':
+          description: Внутренняя ошибка сервера
+
+  /api/v1/me:
+    get:
+      tags: [users]
+      summary: Профиль текущего пользователя
+      operationId: me
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Профиль
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+        '401':
+          description: Не авторизован
+
+  /api/v1/admin:
+    get:
+      tags: [users]
+      summary: Пример эндпоинта только для роли admin (RBAC)
+      operationId: adminOnly
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Доступ разрешён
+        '401':
+          description: Не авторизован
+        '403':
+          description: Недостаточно прав (нужна роль admin)
+
+  /healthz:
+    get:
+      tags: [health]
+      summary: Liveness-проверка
+      operationId: healthz
+      responses:
+        '200':
+          description: Сервис жив
+
+  /readyz:
+    get:
+      tags: [health]
+      summary: Readiness-проверка (доступность БД)
+      operationId: readyz
+      responses:
+        '200':
+          description: Сервис готов
+        '503':
+          description: БД недоступна
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    Credentials:
+      type: object
+      required: [phone, password]
+      properties:
+        phone:
+          type: string
+          example: "+79991112233"
+        password:
+          type: string
+          format: password
+          minLength: 8
+          description: >
+            Минимум 8 символов; заглавная и строчная буквы, цифра и спецсимвол.
+          example: "Qwerty123!"
+
+    TokenPair:
+      type: object
+      properties:
+        access_token:
+          type: string
+          description: JWT (HS256), короткоживущий
+        refresh_token:
+          type: string
+          description: Непрозрачный токен, в БД хранится только его хеш
+        token_type:
+          type: string
+          example: "Bearer"
+        expires_in:
+          type: integer
+          description: Время жизни access-токена в секундах
+          example: 900
+
+    UserIDResponse:
+      type: object
+      required: [user_id]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+
+    UserProfile:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        phone:
+          type: string
+        role:
+          type: string
+          enum: [user, admin]
+        created_at:
+          type: string
+          format: date-time

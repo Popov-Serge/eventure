@@ -1,0 +1,11 @@
+.env
+
+# build artifacts
+/tmp/
+/bin/
+app
+main
+
+# editor
+.idea/
+.vscode/
